@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { moveRegions, readReview, rectangle, saveReview, suggestRegions } from '../public/model.js';
+import { maxHistory, moveRegions, readReview, rectangle, reviewHistory, saveReview, suggestRegions } from '../public/model.js';
 
 test('groups a simple two-column draft and round-trips corrected order', () => {
   const fragments = [
@@ -28,4 +28,37 @@ test('rejects out-of-page bounds and duplicate regions in saved reviews', () => 
   region.box.x = .3;
   review.pages[0].regions.push(region);
   assert.throws(() => readReview(review,pdfSha256,1), /Invalid review region/);
+});
+
+test('history keeps the latest changes and stops at either end', () => {
+  const history = reviewHistory();
+  const states = Array.from({ length: maxHistory + 3 }, (_, i) => ({
+    page: 0, selected: 'r1', regions: [{ id: 'r1', text: String(i) }],
+  }));
+  for (let i = 1; i < states.length; i++) history.record(states[i - 1], states[i]);
+  for (let i = states.length - 2; i >= 2; i--) assert.deepEqual(history.undo(), states[i]);
+  assert.equal(history.canUndo, false);
+  assert.equal(history.undo(), undefined);
+  assert.equal(history.dirty, true);
+  for (const state of states.slice(3)) assert.deepEqual(history.redo(), state);
+  assert.equal(history.canRedo, false);
+  assert.equal(history.redo(), undefined);
+  assert.deepEqual(history.undo(), states.at(-2));
+});
+
+test('a new change replaces redo and invalidates an exported state on the old branch', () => {
+  const history = reviewHistory();
+  const empty = { page: 1, regions: [], selected: null };
+  const added = { page: 1, regions: [{ id: 'a' }], selected: 'a' };
+  history.record(empty, added);
+  history.markSaved();
+  assert.deepEqual(history.undo(), empty);
+  history.record(empty, empty);
+  assert.equal(history.canRedo, true);
+  assert.deepEqual(history.redo(), added);
+  assert.equal(history.dirty, false);
+  history.undo();
+  history.record(empty, { page: 1, regions: [{ id: 'b' }], selected: 'b' });
+  assert.equal(history.canRedo, false);
+  assert.equal(history.dirty, true);
 });

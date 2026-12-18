@@ -26,6 +26,19 @@ Open [Readstile on localhost](http://127.0.0.1:8087). Set `PORT` for another loc
 
 The JSON contains the document SHA-256 and pages in PDF order. Each page contains its ordered sequence of regions with a stable ID, role, text, source, and normalized top-left bounds. Reopening checks the hash, page count, region data and bounds before replacing the current review.
 
+## Try undo and redo
+
+Run the commands under [Run](#run), open [Readstile](http://127.0.0.1:8087), and choose **Open sample**.
+
+1. On page 1, select **Figure 1** in the reading order. Set its role to **caption** and change the text to `Walking survey.`
+2. Choose **Move earlier**. This saves the edit and moves the caption in two separate steps. Choose **Next** to view page 2.
+3. Choose **Undo**. Readstile returns to page 1 and focuses the caption in its original position. Undo again to restore its suggested role and text.
+4. Choose **Redo** twice, then **Delete region**. Undo once to bring the edited caption back. Choose **Export order** and find `Walking survey.` in the first page of `reading-order.json`.
+
+Outside form fields, use **Ctrl+Z** to undo and **Ctrl+Shift+Z** or **Ctrl+Y** to redo. On macOS use **Command+Z** and **Command+Shift+Z**. While typing, the browser handles text undo and redo. Fix invalid bounds before continuing.
+
+Readstile keeps up to 100 changes in memory. A new change after undo clears redo. Export saves the current order and keeps history available in the tab. Opening a PDF or review successfully starts a fresh history. Closing or reloading the tab drops it.
+
 ## Scope
 
 Files stay in the local browser. Readstile accepts PDFs with a standard header, up to 10 MB and 32 pages. The editor shows one capped canvas at a time. Document preparation has a 25-second budget and individual rendering operations have a 14-second budget. Draft extraction is heuristic and can miss text rotated on the page, scanned images, and unusual encodings. Draw and transcribe regions when a page has no usable text layer or exceeds the automatic extraction limits. Exports carry the review data, while PDF tags and the source document remain intact.

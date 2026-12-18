@@ -2,6 +2,7 @@ export const maxPages = 32;
 export const maxRegions = 180;
 export const maxReviewBytes = 4_000_000;
 export const maxRegionText = 3000;
+export const maxHistory = 100;
 export const roles = ['heading', 'paragraph', 'caption', 'sidebar', 'footnote'];
 const clamp = value => Math.max(0, Math.min(1, value));
 
@@ -69,6 +70,32 @@ export function moveRegions(regions, id, delta) {
   const [moving] = ordered.splice(before, 1);
   ordered.splice(after, 0, moving);
   return ordered;
+}
+
+// Snapshots share unchanged regions. Edits must replace the array and any changed region.
+export function reviewHistory() {
+  const entries = [];
+  let cursor = 0, saved = 0;
+  return {
+    get canUndo() { return cursor > 0; },
+    get canRedo() { return cursor < entries.length; },
+    get dirty() { return cursor !== saved; },
+    markSaved() { saved = cursor; },
+    record(before, after) {
+      if (before.regions === after.regions) return;
+      if (saved > cursor) saved = -1;
+      entries.length = cursor;
+      entries.push({ before, after });
+      cursor++;
+      if (entries.length > maxHistory) {
+        entries.shift();
+        cursor--;
+        saved--;
+      }
+    },
+    undo() { if (cursor > 0) return entries[--cursor].before; },
+    redo() { if (cursor < entries.length) return entries[cursor++].after; },
+  };
 }
 
 export function saveReview(document) {
