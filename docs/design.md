@@ -6,6 +6,8 @@ PDF.js renders each page and yields positioned text fragments. Similar adjacent 
 
 PDF bytes stay in the browser. Use a dedicated PDF worker, skip embedded document scripts and network assets, bound file size, page count, paint area, and extracted data, and terminate the worker when an operation times out. Export JSON with explicit text, roles and order. Reopen a review only alongside the matching PDF. Keep the original file immutable.
 
+Each committed change records the affected page's ordered regions and selection before and after the change. The last 100 changes share unchanged region objects. Each edit creates a new array and replaces only the changed region. Export marks the current position in history as saved. Navigation and history actions share the render lock to prevent overlapping paints. The editor keeps the current history until a replacement PDF renders its first page or a replacement review passes validation.
+
 The acceptance fixture puts two text columns, a sidebar, caption and footnote on one page, followed by a continuation page. Verify actual PDF rendering plus user corrections in a real browser and compare exported structured data after importing it again.
 
 - [PDF.js rendering and extraction API](https://mozilla.github.io/pdf.js/api/draft/module-pdfjsLib-PDFPageProxy.html)

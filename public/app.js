@@ -1,10 +1,15 @@
-import { maxRegionText, maxRegions, maxReviewBytes, moveRegions, readReview, rectangle, roles, saveReview } from './model.js';
+import { maxRegionText, maxRegions, maxReviewBytes, moveRegions, readReview, rectangle, reviewHistory, roles, saveReview } from './model.js';
 import { maxPdfBytes, openPdf } from './pdf.js';
 
 const $ = id => document.getElementById(id);
-const state = { pdf: null, page: 0, selected: null, busy: false, drawing: false, point: null, dirty: false, pending: false, title: '' };
+const state = {
+  pdf: null, page: 0, selected: null, busy: false, drawing: false, point: null,
+  history: reviewHistory(), pending: false, title: '',
+};
 const list = () => state.pdf?.pages[state.page].regions ?? [];
 const selected = () => list().find(region => region.id === state.selected);
+const bounds = { left: 'x', top: 'y', width: 'width', height: 'height' };
+const percent = value => (value * 100).toFixed(4);
 
 function element(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -23,6 +28,8 @@ function busy(flag) {
   for (const id of ['restore', 'export', 'pages', 'draw', 'add']) $(id).disabled = flag || !state.pdf;
   $('prev').disabled = flag || !state.pdf || state.page === 0;
   $('next').disabled = flag || !state.pdf || state.page === state.pdf.pages.length - 1;
+  $('undo').disabled = flag || !state.history.canUndo;
+  $('redo').disabled = flag || !state.history.canRedo;
   $('details').inert = flag;
   $('regions').inert = flag;
 }
@@ -56,8 +63,8 @@ function redraw() {
     $('detail-heading').textContent = 'Region ' + (items.indexOf(region) + 1);
     $('role').value = region.role;
     $('text').value = region.text;
-    for (const [name, field] of Object.entries({ left: 'x', top: 'y', width: 'width', height: 'height' })) {
-      $(name).value = (region.box[field] * 100).toFixed(4);
+    for (const [name, field] of Object.entries(bounds)) {
+      $(name).value = percent(region.box[field]);
     }
     $('earlier').disabled = items[0] === region;
     $('later').disabled = items.at(-1) === region;
@@ -73,13 +80,15 @@ function drawMode(on) {
   $('marquee').hidden = true;
 }
 
-async function showPage(index) {
-  if (!state.pdf || index < 0 || index >= state.pdf.pages.length) return;
-  if (!applyDraft()) { $('pages').value = String(state.page); return; }
+function selectPage(index, selection = state.pdf.pages[index].regions[0]?.id ?? null) {
   state.page = index;
-  state.selected = list()[0]?.id ?? null;
+  state.selected = selection;
   $('pages').value = String(index);
   drawMode(false);
+}
+
+async function showPage(index, selection) {
+  selectPage(index, selection);
   busy(true);
   $('surface').hidden = true;
   try {
@@ -97,18 +106,32 @@ async function showPage(index) {
   }
 }
 
+function navigate(index) {
+  if (state.busy || !state.pdf || index < 0 || index >= state.pdf.pages.length) return;
+  if (!applyDraft()) { $('pages').value = String(state.page); return; }
+  return showPage(index);
+}
+
 async function loadPdf(name, bytesPromise) {
-  if (state.busy || ((state.dirty || state.pending) && !confirm('Replace the open review? Export it first to keep your edits.'))) return;
+  if (state.busy || ((state.history.dirty || state.pending) && !confirm('Replace the open review? Export it first to keep your edits.'))) return;
   busy(true);
   message('Preparing PDF pages…');
   try {
     const pdf = await openPdf(await bytesPromise());
+    // Keep the current review and canvas intact until the replacement can paint.
+    const canvas = $('page-image').cloneNode(false);
+    try { await pdf.render(0, canvas); }
+    catch (error) { pdf.close(); throw error; }
     state.pdf?.close();
-    Object.assign(state, { pdf, title: name, dirty: false, pending: false });
+    Object.assign(state, { pdf, title: name, history: reviewHistory(), pending: false });
+    $('page-image').replaceWith(canvas);
     $('title').textContent = name;
     $('pages').replaceChildren(...pdf.pages.map((_, i) => element('option', { value: i }, 'Page ' + (i + 1))));
-    message('');
-    await showPage(0);
+    selectPage(0);
+    $('surface').hidden = false;
+    $('empty').hidden = true;
+    message(pdf.pages[0].warning ?? '');
+    redraw();
   } catch (error) { message(error.message, true); }
   finally { busy(false); }
 }
@@ -129,14 +152,14 @@ $('pdf-file').onchange = event => {
 $('review-file').onchange = async event => {
   const [file] = event.target.files;
   event.target.value = '';
-  if (!file || !state.pdf || state.busy || (state.dirty || state.pending) && !confirm('Replace the edits in this review?')) return;
+  if (!file || !state.pdf || state.busy || (state.history.dirty || state.pending) && !confirm('Replace the edits in this review?')) return;
   busy(true);
   try {
     if (file.size > maxReviewBytes) throw new Error('Reviews can contain up to 4 MB.');
     const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
     state.pdf.pages = readReview(JSON.parse(text), state.pdf.pdfSha256, state.pdf.pages.length);
-    state.selected = list()[0]?.id ?? null;
-    state.dirty = false;
+    selectPage(state.page);
+    state.history = reviewHistory();
     state.pending = false;
     message('Review opened.');
     redraw();
@@ -152,12 +175,46 @@ $('export').onclick = () => {
   const a = element('a', { href: url, download: 'reading-order.json' });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  state.dirty = false;
+  state.history.markSaved();
   message('Reading order exported.');
 };
-$('pages').onchange = () => showPage(Number($('pages').value));
-$('prev').onclick = () => showPage(state.page - 1);
-$('next').onclick = () => showPage(state.page + 1);
+$('pages').onchange = () => navigate(Number($('pages').value));
+$('prev').onclick = () => navigate(state.page - 1);
+$('next').onclick = () => navigate(state.page + 1);
+
+function commit(regions, selection = state.selected) {
+  const page = state.page;
+  state.history.record({ page, regions: list(), selected: state.selected }, { page, regions, selected: selection });
+  state.pdf.pages[page].regions = regions;
+  state.selected = selection;
+}
+
+async function restoreChange(action) {
+  if (state.busy || $(action).disabled || !applyDraft()) return;
+  const snapshot = state.history[action]();
+  // A draft just committed by Redo starts a new branch.
+  if (!snapshot) { redraw(); message('Region saved. No changes to redo.'); return; }
+  const { page, regions, selected } = snapshot;
+  state.pdf.pages[page].regions = regions;
+  if (page !== state.page) await showPage(page, selected);
+  else {
+    selectPage(page, selected);
+    redraw();
+  }
+  if (!$('surface').hidden) message((action === 'undo' ? 'Undid' : 'Redid') + ' change on page ' + (page + 1) + '.');
+  ($('regions').querySelector('[aria-pressed="true"]') ?? $('add')).focus();
+}
+$('undo').onclick = () => restoreChange('undo');
+$('redo').onclick = () => restoreChange('redo');
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey) ||
+      event.target.isContentEditable || event.target.closest('input, textarea, select')) return;
+  const key = event.key.toLowerCase();
+  if (key !== 'z' && !(key === 'y' && event.ctrlKey && !event.shiftKey)) return;
+  event.preventDefault();
+  restoreChange(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+});
+
 for (const id of ['regions', 'boxes']) $(id).onclick = event => {
   const button = event.target.closest('[data-id]');
   if (!button || state.busy || !applyDraft()) return;
@@ -167,8 +224,7 @@ for (const id of ['regions', 'boxes']) $(id).onclick = event => {
 };
 for (const [id, delta] of [['earlier', -1], ['later', 1]]) $(id).onclick = () => {
   if (!applyDraft()) return;
-  state.pdf.pages[state.page].regions = moveRegions(list(), state.selected, delta);
-  state.dirty = true;
+  commit(moveRegions(list(), state.selected, delta));
   redraw();
   if ($(id).disabled) $('regions').querySelector('[data-id="' + state.selected + '"]')?.focus({ preventScroll: true });
 };
@@ -177,19 +233,29 @@ for (const id of ['role', 'text', 'left', 'top', 'width', 'height']) {
   $(id).addEventListener('input', () => { state.pending = true; });
 }
 function applyDraft(showNotice = false) {
+  if (state.busy) return false;
   if (!state.pending) return true;
   const region = selected();
   if (!region) return true;
-  const [x, y, width, height] = ['left', 'top', 'width', 'height'].map(id => $(id).valueAsNumber / 100);
+  // Keep the full PDF coordinates when a displayed percentage hasn't changed.
+  const [x, y, width, height] = Object.entries(bounds).map(([id, field]) => {
+    const value = $(id).valueAsNumber;
+    return value === Number(percent(region.box[field])) ? region.box[field] : value / 100;
+  });
   try {
     if (![x, y, width, height].every(n => Number.isFinite(n) && n >= 0) || x + width > 1 + 1e-12 || y + height > 1 + 1e-12) {
       throw new Error('Region bounds must stay inside the page.');
     }
-    region.box = rectangle(x, y, x + width, y + height);
-    region.text = $('text').value.slice(0, maxRegionText);
-    region.role = $('role').value;
-    region.origin = 'manual';
-    state.dirty = true;
+    const sameBox = x === region.box.x && y === region.box.y && width === region.box.width && height === region.box.height;
+    const box = sameBox ? region.box : rectangle(x, y, x + width, y + height);
+    const input = $('text').value.slice(0, maxRegionText);
+    // Textareas normalize line endings, including those from imported reviews.
+    const text = input === region.text.replace(/\r\n?/g, '\n') ? region.text : input;
+    const role = $('role').value;
+    if (!sameBox || text !== region.text || role !== region.role) {
+      const updated = { ...region, box, text, role, origin: 'manual' };
+      commit(list().with(list().indexOf(region), updated));
+    }
     state.pending = false;
     if (showNotice) message('Region saved.');
     return true;
@@ -197,25 +263,26 @@ function applyDraft(showNotice = false) {
 }
 $('apply').onclick = () => { if (applyDraft(true)) redraw(); };
 $('remove').onclick = () => {
+  if (!applyDraft()) return;
   const index = list().findIndex(region => region.id === state.selected);
   if (index < 0) return;
-  state.pending = false;
-  list().splice(index, 1);
-  state.selected = list()[Math.min(index, list().length - 1)]?.id ?? null;
-  state.dirty = true; redraw();
+  const remaining = list().toSpliced(index, 1);
+  commit(remaining, remaining[Math.min(index, remaining.length - 1)]?.id ?? null);
+  redraw();
   $('add').focus();
 };
 function add(box) {
   if (!applyDraft()) return;
-  if (list().length >= maxRegions) { message('This page already has 180 regions.', true); return; }
+  if (list().length >= maxRegions) { redraw(); message('This page already has 180 regions.', true); return; }
   const region = { id: crypto.randomUUID(), role: 'paragraph', text: '', box, origin: 'manual' };
-  list().push(region);
-  state.selected = region.id;
-  state.dirty = true; redraw(); $('text').focus();
+  commit([...list(), region], region.id);
+  redraw(); $('text').focus();
+  message('Region added. Enter its text and role.');
 }
 $('add').onclick = () => add({ x: .12, y: .15, width: .35, height: .1 });
 $('draw').onclick = () => {
   if (!applyDraft()) return;
+  redraw();
   drawMode(!state.drawing);
   message(state.drawing ? 'Drag across the PDF to mark a region.' : '');
 };
@@ -238,10 +305,10 @@ $('surface').onpointermove = event => {
   } catch { $('marquee').hidden = true; }
 };
 $('surface').onpointerup = event => {
-  if (!state.point) return;
+  if (!state.point || state.busy) return;
   const start = state.point, end = point(event);
   drawMode(false);
-  try { add(rectangle(start.x, start.y, end.x, end.y)); message('Region added. Enter its text and role.'); }
+  try { add(rectangle(start.x, start.y, end.x, end.y)); }
   catch (error) { message(error.message, true); }
 };
 $('surface').onpointercancel = () => drawMode(false);
